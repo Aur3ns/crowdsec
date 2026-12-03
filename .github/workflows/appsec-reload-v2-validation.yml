@@ -1,0 +1,53 @@
+name: AppSec reload regression validation
+on:
+  push:
+    branches:
+      - ci/appsec-reload-4739-v2
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  appsec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Formatting
+        run: |
+          files=$(gofmt -l pkg/acquisition/modules/appsec/{config,run,source,shutdown_test}.go pkg/appsec/request.go)
+          if [ -n "$files" ]; then
+            printf '%s\n' "$files"
+            exit 1
+          fi
+      - name: AppSec package tests
+        run: go test -count=1 ./pkg/appsec ./pkg/acquisition/modules/appsec
+      - name: Full AppSec package race checks
+        run: go test -race -count=1 ./pkg/appsec ./pkg/acquisition/modules/appsec
+      - name: Repeat shutdown regressions
+        run: go test -count=10 -run 'TestAppsecHandlerStopsWaiting|TestShutdownHTTPServer' ./pkg/acquisition/modules/appsec
+      - name: Negative control with original blocking request path
+        shell: bash
+        run: |
+          set -euo pipefail
+          config=pkg/acquisition/modules/appsec/config.go
+          request=pkg/appsec/request.go
+          trap 'git restore -- "$config" "$request"' EXIT
+          git show 523ecb54a1a34352a5e13a4b151c51ab404de0cb:"$config" > "$config"
+          git show 523ecb54a1a34352a5e13a4b151c51ab404de0cb:"$request" > "$request"
+          set +e
+          go test -count=1 -v -run '^TestAppsecHandlerStopsWaiting$/^shutdown_(before|after)_dispatch$' ./pkg/acquisition/modules/appsec > negative-control.log 2>&1
+          status=$?
+          set -e
+          cat negative-control.log
+          test "$status" -ne 0
+          test "$(grep -c 'handler remained blocked after cancellation' negative-control.log)" -eq 2
+          grep -q 'FAIL: TestAppsecHandlerStopsWaiting/shutdown_before_dispatch' negative-control.log
+          grep -q 'FAIL: TestAppsecHandlerStopsWaiting/shutdown_after_dispatch' negative-control.log
+          rm negative-control.log
