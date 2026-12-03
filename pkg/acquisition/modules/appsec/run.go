@@ -20,6 +20,7 @@ import (
 	"github.com/crowdsecurity/crowdsec/pkg/pipeline"
 )
 
+// Bound the HTTP grace period so reload cannot wait indefinitely on a client.
 const appsecShutdownTimeout = 5 * time.Second
 
 func (w *Source) shutdownHTTPServer(ctx context.Context, timeout time.Duration) error {

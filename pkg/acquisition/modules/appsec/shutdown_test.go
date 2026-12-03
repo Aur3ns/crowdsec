@@ -2,7 +2,6 @@ package appsecacquisition
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,17 +15,19 @@ import (
 )
 
 func TestAppsecHandlerStopsWaiting(t *testing.T) {
+	shutdown := func(lifecycle *tomb.Tomb, _ context.CancelFunc) { lifecycle.Kill(nil) }
+	disconnect := func(_ *tomb.Tomb, cancel context.CancelFunc) { cancel() }
+
 	for _, tt := range []struct {
 		name       string
 		dispatched bool
-		disconnect bool
-		normal     bool
+		stop       func(*tomb.Tomb, context.CancelFunc)
 	}{
-		{name: "shutdown_before_dispatch"},
-		{name: "shutdown_after_dispatch", dispatched: true},
-		{name: "disconnect_before_dispatch", disconnect: true},
-		{name: "disconnect_after_dispatch", dispatched: true, disconnect: true},
-		{name: "normal_response", dispatched: true, normal: true},
+		{name: "shutdown_before_dispatch", stop: shutdown},
+		{name: "shutdown_after_dispatch", dispatched: true, stop: shutdown},
+		{name: "disconnect_before_dispatch", stop: disconnect},
+		{name: "disconnect_after_dispatch", dispatched: true, stop: disconnect},
+		{name: "normal_response", dispatched: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := authTestSource(t, "http://lapi.invalid", time.Second)
@@ -65,7 +66,7 @@ func TestAppsecHandlerStopsWaiting(t *testing.T) {
 			}
 
 			wantStatus := http.StatusServiceUnavailable
-			if tt.normal {
+			if tt.stop == nil {
 				wantStatus = http.StatusForbidden
 				select {
 				case received.ResponseChannel <- appsec.AppsecTempResponse{
@@ -74,10 +75,8 @@ func TestAppsecHandlerStopsWaiting(t *testing.T) {
 				case <-time.After(2 * time.Second):
 					t.Fatal("runner response remained blocked")
 				}
-			} else if tt.disconnect {
-				cancel()
 			} else {
-				lifecycle.Kill(nil)
+				tt.stop(&lifecycle, cancel)
 			}
 
 			select {
@@ -102,7 +101,7 @@ func TestAppsecHandlerStopsWaiting(t *testing.T) {
 			}
 			require.Equal(t, wantStatus, rec.Code)
 
-			if tt.dispatched && !tt.normal {
+			if tt.dispatched && tt.stop != nil {
 				// Exercise the actual channel created by the HTTP handler.
 				select {
 				case received.ResponseChannel <- appsec.AppsecTempResponse{}:
@@ -198,7 +197,7 @@ func TestShutdownHTTPServer(t *testing.T) {
 			case got := <-clientDone:
 				if force {
 					require.Error(t, got.err)
-					require.False(t, errors.Is(got.err, context.DeadlineExceeded), "client timed out instead of being disconnected")
+					require.NotErrorIs(t, got.err, context.DeadlineExceeded, "client timed out instead of being disconnected")
 				} else {
 					require.NoError(t, got.err)
 					require.Equal(t, http.StatusNoContent, got.status)
