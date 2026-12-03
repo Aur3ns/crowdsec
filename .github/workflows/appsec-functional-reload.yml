@@ -28,7 +28,9 @@ jobs:
           TEST_HUB_CLONE: "true"
         run: make clean bats-build bats-fixture BUILD_STATIC=1 BUILD_VERSION=v1.8.2
       - name: Real AppSec reload with concurrent local requests
-        run: ./test/run-tests test/bats/appsec.bats -f "appsec reload during local requests"
+        run: |
+          ./test/instance-data load
+          ./test/run-tests test/bats/appsec.bats -f "appsec reload during local requests"
       - name: Show logs
         if: always()
         run: |
