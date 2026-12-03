@@ -1,0 +1,35 @@
+name: AppSec V2 lint
+on:
+  push:
+    branches:
+      - ci/appsec-reload-4739-v2-lint
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            tags: ""
+          - os: windows
+            tags: "--build-tags=windows,sqlite_modernc"
+          - os: freebsd
+            tags: "--build-tags=freebsd,sqlite_modernc"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+        env:
+          GOOS: ${{ matrix.os }}
+        with:
+          version: v2.15
+          args: --issues-exit-code=1 --timeout 10m ${{ matrix.tags }}
+          only-new-issues: false
