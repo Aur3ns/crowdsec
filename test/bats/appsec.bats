@@ -212,3 +212,68 @@ teardown() {
 
     assert_json '{action:"allow",http_status:200}'
 }
+
+
+@test "appsec reload during local requests" {
+    config_set '.common.log_media="file"'
+    rune -0 cscli collections install crowdsecurity/appsec-virtual-patching
+    rune -0 cscli collections install crowdsecurity/appsec-generic-rules
+
+    socket="$BATS_TEST_TMPDIR"/sock
+    cat > "$ACQUIS_DIR"/appsec.yaml <<-EOT
+	source: appsec
+	listen_socket: $socket
+	labels:
+	  type: appsec
+	appsec_config: crowdsecurity/appsec-default
+	EOT
+
+    truncate_log
+    rune -0 ./instance-crowdsec start-pid
+    pid="$output"
+    rune -0 cscli bouncers add appsecbouncer --key appkey
+
+    request=(curl -sS --max-time 2 --fail-with-body --unix-socket "$socket"
+        -H "x-crowdsec-appsec-api-key: appkey"
+        -H "x-crowdsec-appsec-ip: 192.0.2.1"
+        -H "x-crowdsec-appsec-host: example.test"
+        -H "x-crowdsec-appsec-verb: GET")
+    rune -0 "${request[@]}" -H "x-crowdsec-appsec-uri: /" http://fakehost
+    assert_json '{action:"allow",http_status:200}'
+
+    # Keep local traffic active while the real process reloads.
+    workers=()
+    for i in 1 2 3 4; do
+        (
+            exec 3>&-
+            end=$((SECONDS + 15))
+            while (( SECONDS < end )) && [[ ! -e "$BATS_TEST_TMPDIR/stop" ]]; do
+                "${request[@]}" -H "x-crowdsec-appsec-uri: /" http://fakehost >/dev/null 2>&1 || true
+                touch "$BATS_TEST_TMPDIR/ready-$i"
+                sleep .05
+            done
+        ) &
+        workers+=("$!")
+    done
+
+    for ((i=0; i<50; i++)); do
+        [[ -e "$BATS_TEST_TMPDIR/ready-1" && -e "$BATS_TEST_TMPDIR/ready-2" && -e "$BATS_TEST_TMPDIR/ready-3" && -e "$BATS_TEST_TMPDIR/ready-4" ]] && break
+        sleep .1
+    done
+    [[ -e "$BATS_TEST_TMPDIR/ready-1" && -e "$BATS_TEST_TMPDIR/ready-2" && -e "$BATS_TEST_TMPDIR/ready-3" && -e "$BATS_TEST_TMPDIR/ready-4" ]]
+    rune -0 kill -HUP "$pid"
+
+    for ((i=0; i<300; i++)); do
+        grep -q "Reload is finished" "$(crowdsec_log)" && break
+        sleep .1
+    done
+
+    touch "$BATS_TEST_TMPDIR/stop"
+    wait "${workers[@]}"
+    assert_log --partial "Reload is finished"
+    rune -0 ps "$pid"
+    rune -0 "${request[@]}" -H "x-crowdsec-appsec-uri: /" http://fakehost
+    assert_json '{action:"allow",http_status:200}'
+    rune -22 "${request[@]}" -H "x-crowdsec-appsec-uri: /.env" http://fakehost
+    assert_json '{action:"ban",http_status:403}'
+}
